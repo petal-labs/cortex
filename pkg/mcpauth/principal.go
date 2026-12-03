@@ -1,6 +1,4 @@
-// Package auth implements OAuth 2.1 Resource Server (MCP Authorization spec / RFC 9728)
-// and static Bearer token authentication for Cortex's remote HTTP/SSE transports.
-package auth
+package mcpauth
 
 import (
 	"context"

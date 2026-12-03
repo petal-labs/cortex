@@ -5,6 +5,23 @@ All notable changes to Cortex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-03
+
+Promotes Cortex's MCP authentication, Host/Origin DNS-rebinding & CORS guard,
+and remote Streamable HTTP / SSE server wrapper into a standalone,
+SemVer-covered public package (`github.com/petal-labs/cortex/v2/pkg/mcpauth`).
+
+### Added
+
+- **Public `pkg/mcpauth` Package (`pkg/mcpauth/`)**
+  - Standalone configuration (`Config`, `OAuth2Config`, `IntrospectionConfig`, `StaticTokenConfig`, `StaticTokenEntry`, `DefaultConfig`, `Config.Validate`, `Config.ValidateProblems`) with `mapstructure`, `yaml`, and `json` tags and zero `internal/` dependencies.
+  - Full OAuth 2.1 Resource Server (`OAuth2Authenticator`, JWKS/OIDC discovery, optional RFC 7662 introspection, RFC 9728 `ProtectedResourceMetadataHandler` and `MountProtectedResourceMetadata`), constant-time static Bearer tokens (`StaticTokenAuthenticator`, `HashToken`), and `CompositeAuthenticator` (`New`, `Middleware`, `PropagateHTTPContext`, `PrincipalFromContext`).
+  - Reusable HTTP security and remote MCP transport helpers (`IsLoopbackHost`, `IsLoopbackAddr`, `OriginCORSMiddleware`, `CORSGuardResponseWriter`, `RequestIDMiddleware`, `RemoteConfig`, `RemoteServer`, `NewRemoteServer`) for standalone Go MCP servers.
+
+### Changed
+
+- Refactored `internal/config`, `internal/server`, and `internal/cmd/serve.go` to consume `pkg/mcpauth` directly and removed the superseded `internal/auth` package so Cortex and standalone MCP servers share a single implementation with zero duplicated code.
+
 ## [2.1.0] - 2026-12-03
 
 Adds remote Streamable HTTP MCP transport, MCP OAuth 2.1 Resource Server
@@ -530,6 +547,7 @@ Initial release of Cortex - a memory and knowledge service for AI agents.
 - macOS (amd64, arm64)
 - Windows (amd64)
 
+[2.2.0]: https://github.com/petal-labs/cortex/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/petal-labs/cortex/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/petal-labs/cortex/compare/v1.1.1...v2.0.0
 [1.1.1]: https://github.com/petal-labs/cortex/compare/v1.1.0...v1.1.1

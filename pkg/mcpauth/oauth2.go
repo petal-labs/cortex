@@ -1,4 +1,4 @@
-package auth
+package mcpauth
 
 import (
 	"bytes"
@@ -20,8 +20,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/petal-labs/cortex/v2/internal/config"
 )
 
 var defaultAllowedAlgorithms = []string{
@@ -52,7 +50,7 @@ type introspectionCacheEntry struct {
 // Supports asymmetric JWT verification via JWKS (with OIDC/RFC 8414 discovery) and optional
 // RFC 7662 Token Introspection for opaque tokens.
 type OAuth2Authenticator struct {
-	cfg           config.OAuth2Config
+	cfg           OAuth2Config
 	expectedAud   string
 	allowedAlgs   map[string]bool
 	jwks          *jwksClient
@@ -66,7 +64,7 @@ type OAuth2Authenticator struct {
 }
 
 // NewOAuth2Authenticator creates an OAuth 2.1 Resource Server token verifier.
-func NewOAuth2Authenticator(cfg *config.OAuth2Config) (*OAuth2Authenticator, error) {
+func NewOAuth2Authenticator(cfg *OAuth2Config) (*OAuth2Authenticator, error) {
 	if cfg == nil || !cfg.Enabled {
 		return nil, nil
 	}

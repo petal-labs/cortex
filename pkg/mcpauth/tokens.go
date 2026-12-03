@@ -1,4 +1,4 @@
-package auth
+package mcpauth
 
 import (
 	"context"
@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-
-	"github.com/petal-labs/cortex/v2/internal/config"
 )
 
 type staticTokenRecord struct {
@@ -26,19 +24,22 @@ type StaticTokenAuthenticator struct {
 }
 
 // HashToken returns the lowercase hex-encoded SHA-256 digest of a raw bearer token.
-// This matches the format accepted by auth.tokens.entries[].token_sha256.
+// This matches the format accepted by StaticTokenEntry.TokenSHA256.
 func HashToken(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
 
 // NewStaticTokenAuthenticator builds a static bearer token authenticator from config.
-// When implicitEnvOnly is true, it loads only the configured env_var if set (without
-// failing if unset) so setting CORTEX_AUTH_TOKEN activates auth automatically.
-func NewStaticTokenAuthenticator(cfg *config.StaticTokenAuthConfig, implicitEnvOnly bool) (*StaticTokenAuthenticator, error) {
+// When implicitEnvOnly is true, it loads only the configured EnvVar if set (without
+// failing if unset) so setting the token environment variable activates auth automatically.
+func NewStaticTokenAuthenticator(cfg *StaticTokenConfig, implicitEnvOnly bool) (*StaticTokenAuthenticator, error) {
+	if cfg == nil {
+		cfg = &StaticTokenConfig{}
+	}
 	envVar := strings.TrimSpace(cfg.EnvVar)
 	if envVar == "" {
-		envVar = "CORTEX_AUTH_TOKEN"
+		envVar = DefaultTokenEnvVar
 	}
 
 	var records []staticTokenRecord
@@ -49,7 +50,7 @@ func NewStaticTokenAuthenticator(cfg *config.StaticTokenAuthConfig, implicitEnvO
 			digest: sha256.Sum256([]byte(raw)),
 		})
 	} else if !implicitEnvOnly && cfg.Enabled && len(cfg.Entries) == 0 {
-		return nil, fmt.Errorf("%s environment variable is required when auth.tokens.enabled is true and auth.tokens.entries is empty", envVar)
+		return nil, fmt.Errorf("%s environment variable is required when static token auth is enabled and entries is empty", envVar)
 	}
 
 	if !implicitEnvOnly {
@@ -65,17 +66,17 @@ func NewStaticTokenAuthenticator(cfg *config.StaticTokenAuthConfig, implicitEnvO
 				envName := strings.TrimSpace(entry.TokenEnv)
 				val := os.Getenv(envName)
 				if val == "" {
-					return nil, fmt.Errorf("auth.tokens.entries[%d] (%s): environment variable %s is not set or empty", i, name, envName)
+					return nil, fmt.Errorf("tokens.entries[%d] (%s): environment variable %s is not set or empty", i, name, envName)
 				}
 				digest = sha256.Sum256([]byte(val))
 			case strings.TrimSpace(entry.TokenSHA256) != "":
 				decoded, err := hex.DecodeString(strings.TrimSpace(entry.TokenSHA256))
 				if err != nil || len(decoded) != sha256.Size {
-					return nil, fmt.Errorf("auth.tokens.entries[%d] (%s): invalid token_sha256 digest", i, name)
+					return nil, fmt.Errorf("tokens.entries[%d] (%s): invalid token_sha256 digest", i, name)
 				}
 				copy(digest[:], decoded)
 			default:
-				return nil, fmt.Errorf("auth.tokens.entries[%d] (%s): either token_env or token_sha256 is required", i, name)
+				return nil, fmt.Errorf("tokens.entries[%d] (%s): either token_env or token_sha256 is required", i, name)
 			}
 
 			var nsCopy []string

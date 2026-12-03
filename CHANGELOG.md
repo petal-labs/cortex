@@ -5,6 +5,28 @@ All notable changes to Cortex will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-03
+
+Adds remote Streamable HTTP MCP transport, MCP OAuth 2.1 Resource Server
+authentication, static Bearer token authentication, and optional per-caller
+namespace isolation.
+
+### Added
+
+- **Remote Streamable HTTP MCP Transport (`internal/server/http.go`)** (#107)
+  - Added `--transport http` (alias `streamable-http`, default endpoint `/mcp`, optional `--stateless` mode) alongside existing `stdio` and legacy `sse` transports.
+  - Added `--host`, `--endpoint`, `--stateless`, `--tls-cert`, `--tls-key` CLI flags and matching `server.*` configuration keys (`transport`, `host`, `port`, `http_endpoint`, `stateless`, `tls_cert_file`, `tls_key_file`, `allowed_origins`), plus `make run-http`.
+  - Added loopback `Host` and `Origin` header validation (DNS rebinding defense), CORS preflight and header handling (`Mcp-Session-Id`, `WWW-Authenticate`), request-ID propagation, and bounded graceful shutdown for remote HTTP/SSE and metrics servers.
+- **MCP OAuth 2.1 Resource Server (`internal/auth/`)** (#107)
+  - Serves RFC 9728 Protected Resource Metadata at `/.well-known/oauth-protected-resource` (and `/.well-known/oauth-protected-resource<endpoint>`) and returns RFC 6750/9728 `WWW-Authenticate` challenges on `401`/`403` responses.
+  - Pure-stdlib asymmetric JWT verification (`RS256/384/512`, `PS256/384/512`, `ES256/384/512`, `EdDSA`) with OIDC / RFC 8414 `jwks_uri` discovery, JWKS caching, and rate-limited key-rotation refresh.
+  - Optional RFC 7662 token introspection for opaque access tokens with optional bounded caching.
+- **Static Bearer Token Auth (`internal/auth/tokens.go`)** (#107)
+  - Automatic Bearer token authentication when `CORTEX_AUTH_TOKEN` is set in the environment, plus named `auth.tokens.entries` backed by `token_env` or `token_sha256` digests (never plaintext in `config.yaml`) using constant-time SHA-256 verification.
+  - Composable with OAuth 2.1 on the same server.
+- **Per-Caller Namespace Isolation** (#107)
+  - Optional caller-scoped namespace restrictions via JWT `namespace_claim`, OAuth `namespace_scope_prefix`, or static token `namespaces`, intersected with server-level `--namespace` and `namespace.allowed_namespaces`.
+
 ## [2.0.0] - 2026-11-27
 
 Adds zero-LLM-at-query-time Vector-Graph RAG (HippoRAG-style bipartite
@@ -508,6 +530,7 @@ Initial release of Cortex - a memory and knowledge service for AI agents.
 - macOS (amd64, arm64)
 - Windows (amd64)
 
+[2.1.0]: https://github.com/petal-labs/cortex/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/petal-labs/cortex/compare/v1.1.1...v2.0.0
 [1.1.1]: https://github.com/petal-labs/cortex/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/petal-labs/cortex/compare/v1.0.1...v1.1.0

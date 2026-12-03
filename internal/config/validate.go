@@ -1,12 +1,32 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/petal-labs/cortex/v2/internal/llm"
 )
+
+// supportedOAuth2Algorithms lists the asymmetric JWS algorithms accepted for
+// OAuth2 JWT verification. "none" and symmetric HS* algorithms are intentionally
+// excluded to prevent algorithm-confusion attacks against JWKS keys.
+var supportedOAuth2Algorithms = map[string]bool{
+	"RS256": true, "RS384": true, "RS512": true,
+	"PS256": true, "PS384": true, "PS512": true,
+	"ES256": true, "ES384": true, "ES512": true,
+	"EdDSA": true,
+}
+
+func validateHTTPURL(key, raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Sprintf("%s %q must be a valid http:// or https:// URL", key, raw)
+	}
+	return ""
+}
 
 // validateProvider checks one provider setting: that it is set, that it
 // names a known provider, and that the provider supports the feature the
@@ -253,6 +273,25 @@ func (c *Config) Validate() error {
 	}
 
 	// Server
+	switch c.Server.Transport {
+	case "", "stdio", "http", "streamable-http", "sse":
+	default:
+		problems = append(problems, fmt.Sprintf(
+			`server.transport %q is not supported (supported: "stdio", "http", "streamable-http", "sse")`,
+			c.Server.Transport))
+	}
+	if c.Server.Port < 1 || c.Server.Port > 65535 {
+		problems = append(problems, fmt.Sprintf(
+			"server.port must be within [1, 65535] (got %d)", c.Server.Port))
+	}
+	if c.Server.HTTPEndpoint != "" && !strings.HasPrefix(c.Server.HTTPEndpoint, "/") {
+		problems = append(problems, fmt.Sprintf(
+			"server.http_endpoint must start with '/' (got %q)", c.Server.HTTPEndpoint))
+	}
+	if (strings.TrimSpace(c.Server.TLSCertFile) == "") != (strings.TrimSpace(c.Server.TLSKeyFile) == "") {
+		problems = append(problems,
+			"server.tls_cert_file and server.tls_key_file must both be set when enabling TLS")
+	}
 	switch c.Server.LogLevel {
 	case "debug", "info", "warn", "error":
 	default:
@@ -271,8 +310,110 @@ func (c *Config) Validate() error {
 			30*time.Second, c.Server.ShutdownTimeout))
 	}
 
+	// Auth
+	problems = append(problems, validateAuth(&c.Auth)...)
+
 	if len(problems) == 0 {
 		return nil
 	}
 	return fmt.Errorf("invalid config:\n  - %s", strings.Join(problems, "\n  - "))
+}
+
+func validateAuth(a *AuthConfig) []string {
+	var problems []string
+
+	if a.Enabled && !a.OAuth2.Enabled && !a.Tokens.Enabled {
+		problems = append(problems,
+			"auth.enabled is true, but neither auth.oauth2.enabled nor auth.tokens.enabled is enabled")
+	}
+
+	if a.OAuth2.Enabled {
+		o := &a.OAuth2
+		if strings.TrimSpace(o.Issuer) == "" && strings.TrimSpace(o.JWKSURL) == "" && !o.Introspection.Enabled {
+			problems = append(problems,
+				"auth.oauth2 requires at least one of auth.oauth2.issuer, auth.oauth2.jwks_url, or auth.oauth2.introspection.enabled")
+		}
+		if o.ResourceURL != "" {
+			if msg := validateHTTPURL("auth.oauth2.resource_url", o.ResourceURL); msg != "" {
+				problems = append(problems, msg)
+			}
+		}
+		if o.Issuer != "" {
+			if msg := validateHTTPURL("auth.oauth2.issuer", o.Issuer); msg != "" {
+				problems = append(problems, msg)
+			}
+		}
+		if o.JWKSURL != "" {
+			if msg := validateHTTPURL("auth.oauth2.jwks_url", o.JWKSURL); msg != "" {
+				problems = append(problems, msg)
+			}
+		}
+		for i, as := range o.AuthorizationServers {
+			if msg := validateHTTPURL(fmt.Sprintf("auth.oauth2.authorization_servers[%d]", i), as); msg != "" {
+				problems = append(problems, msg)
+			}
+		}
+		for _, alg := range o.AllowedAlgorithms {
+			if !supportedOAuth2Algorithms[alg] {
+				problems = append(problems, fmt.Sprintf(
+					"auth.oauth2.allowed_algorithms contains unsupported algorithm %q (supported: RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512, EdDSA)",
+					alg))
+			}
+		}
+		if o.RequireNamespaceScope && strings.TrimSpace(o.NamespaceClaim) == "" && strings.TrimSpace(o.NamespaceScopePrefix) == "" {
+			problems = append(problems,
+				"auth.oauth2.require_namespace_scope requires auth.oauth2.namespace_claim or auth.oauth2.namespace_scope_prefix")
+		}
+		if o.JWKSCacheTTL < 0 {
+			problems = append(problems, fmt.Sprintf(
+				"auth.oauth2.jwks_cache_ttl must be >= 0 (got %s)", o.JWKSCacheTTL))
+		}
+		if o.ClockSkew < 0 {
+			problems = append(problems, fmt.Sprintf(
+				"auth.oauth2.clock_skew must be >= 0 (got %s)", o.ClockSkew))
+		}
+		if o.HTTPTimeout < 0 {
+			problems = append(problems, fmt.Sprintf(
+				"auth.oauth2.http_timeout must be >= 0 (got %s)", o.HTTPTimeout))
+		}
+		if o.Introspection.Enabled {
+			if strings.TrimSpace(o.Introspection.Endpoint) == "" {
+				problems = append(problems,
+					"auth.oauth2.introspection.endpoint is required when auth.oauth2.introspection.enabled is true")
+			} else if msg := validateHTTPURL("auth.oauth2.introspection.endpoint", o.Introspection.Endpoint); msg != "" {
+				problems = append(problems, msg)
+			}
+			if o.Introspection.CacheTTL < 0 {
+				problems = append(problems, fmt.Sprintf(
+					"auth.oauth2.introspection.cache_ttl must be >= 0 (got %s)", o.Introspection.CacheTTL))
+			}
+		}
+	}
+
+	if a.Tokens.Enabled {
+		if strings.TrimSpace(a.Tokens.EnvVar) == "" && len(a.Tokens.Entries) == 0 {
+			problems = append(problems,
+				"auth.tokens.enabled requires auth.tokens.env_var or at least one entry in auth.tokens.entries")
+		}
+		for i, entry := range a.Tokens.Entries {
+			hasEnv := strings.TrimSpace(entry.TokenEnv) != ""
+			hasHash := strings.TrimSpace(entry.TokenSHA256) != ""
+			switch {
+			case !hasEnv && !hasHash:
+				problems = append(problems, fmt.Sprintf(
+					"auth.tokens.entries[%d] must set either token_env or token_sha256", i))
+			case hasEnv && hasHash:
+				problems = append(problems, fmt.Sprintf(
+					"auth.tokens.entries[%d] must not set both token_env and token_sha256", i))
+			case hasHash:
+				decoded, err := hex.DecodeString(strings.TrimSpace(entry.TokenSHA256))
+				if err != nil || len(decoded) != 32 {
+					problems = append(problems, fmt.Sprintf(
+						"auth.tokens.entries[%d].token_sha256 must be a 64-character hex-encoded SHA-256 digest", i))
+				}
+			}
+		}
+	}
+
+	return problems
 }

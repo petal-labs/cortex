@@ -16,6 +16,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 	"go.uber.org/zap"
 
+	"github.com/petal-labs/cortex/v2/internal/auth"
 	ctxengine "github.com/petal-labs/cortex/v2/internal/context"
 	"github.com/petal-labs/cortex/v2/internal/conversation"
 	"github.com/petal-labs/cortex/v2/internal/embedding"
@@ -257,8 +258,9 @@ func (w *corsGuardResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
-// checkNamespace validates that the namespace is non-empty and allowed.
-func (s *Server) checkNamespace(namespace string) error {
+// checkNamespace validates that the namespace is non-empty, allowed by server
+// configuration, and permitted by the authenticated caller's namespace scope.
+func (s *Server) checkNamespace(ctx context.Context, namespace string) error {
 	ns := strings.TrimSpace(namespace)
 	if ns == "" {
 		return errors.New("namespace cannot be empty")
@@ -266,6 +268,11 @@ func (s *Server) checkNamespace(namespace string) error {
 	if len(s.allowedNamespaces) > 0 {
 		if _, ok := s.allowedNamespaces[ns]; !ok {
 			return fmt.Errorf("namespace %q not allowed (allowed: %s)", ns, strings.Join(s.allowedNamespaceList, ", "))
+		}
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok && p.NamespaceScoped {
+		if !p.AllowsNamespace(ns) {
+			return fmt.Errorf("namespace %q not allowed for caller", ns)
 		}
 	}
 	return nil
@@ -1008,7 +1015,7 @@ func (s *Server) handleConversationAppend(ctx context.Context, req mcp.CallToolR
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1057,7 +1064,7 @@ func (s *Server) handleConversationHistory(ctx context.Context, req mcp.CallTool
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1098,7 +1105,7 @@ func (s *Server) handleConversationSearch(ctx context.Context, req mcp.CallToolR
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1147,7 +1154,7 @@ func (s *Server) handleConversationSummarize(ctx context.Context, req mcp.CallTo
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1178,7 +1185,7 @@ func (s *Server) handleKnowledgeIngest(ctx context.Context, req mcp.CallToolRequ
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1235,7 +1242,7 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, req mcp.CallToolRequ
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1336,7 +1343,7 @@ func (s *Server) handleKnowledgeCollections(ctx context.Context, req mcp.CallToo
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1405,7 +1412,7 @@ func (s *Server) handleKnowledgeBulkIngest(ctx context.Context, req mcp.CallTool
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1492,7 +1499,7 @@ func (s *Server) handleContextGet(ctx context.Context, req mcp.CallToolRequest) 
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1522,7 +1529,7 @@ func (s *Server) handleContextSet(ctx context.Context, req mcp.CallToolRequest) 
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1571,7 +1578,7 @@ func (s *Server) handleContextMerge(ctx context.Context, req mcp.CallToolRequest
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1619,7 +1626,7 @@ func (s *Server) handleContextList(ctx context.Context, req mcp.CallToolRequest)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1656,7 +1663,7 @@ func (s *Server) handleContextHistory(ctx context.Context, req mcp.CallToolReque
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1694,7 +1701,7 @@ func (s *Server) handleEntityQuery(ctx context.Context, req mcp.CallToolRequest)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1732,7 +1739,7 @@ func (s *Server) handleEntitySearch(ctx context.Context, req mcp.CallToolRequest
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1784,7 +1791,7 @@ func (s *Server) handleEntityRelationships(ctx context.Context, req mcp.CallTool
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1827,7 +1834,7 @@ func (s *Server) handleEntityUpdate(ctx context.Context, req mcp.CallToolRequest
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1878,7 +1885,7 @@ func (s *Server) handleEntityMerge(ctx context.Context, req mcp.CallToolRequest)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -1917,7 +1924,7 @@ func (s *Server) handleEntityList(ctx context.Context, req mcp.CallToolRequest) 
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 

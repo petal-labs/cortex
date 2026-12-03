@@ -470,3 +470,215 @@ server:
 		t.Errorf("expected server.metrics_host 127.0.0.1, got %q", cfg.Server.MetricsHost)
 	}
 }
+
+func TestValidateRemoteAndAuth(t *testing.T) {
+	validSHA256 := strings.Repeat("a", 64)
+
+	cases := []struct {
+		name       string
+		mutate     func(*Config)
+		wantSubstr string
+	}{
+		{
+			name: "valid streamable http with oauth2 and tokens",
+			mutate: func(c *Config) {
+				c.Server.Transport = "http"
+				c.Server.Host = "0.0.0.0"
+				c.Server.Port = 9810
+				c.Server.HTTPEndpoint = "/mcp"
+				c.Auth.Enabled = true
+				c.Auth.OAuth2.Enabled = true
+				c.Auth.OAuth2.Issuer = "https://idp.example.com"
+				c.Auth.OAuth2.ResourceURL = "https://cortex.example.com/mcp"
+				c.Auth.OAuth2.AllowedAlgorithms = []string{"RS256", "ES256", "EdDSA"}
+				c.Auth.OAuth2.NamespaceClaim = "cortex_namespaces"
+				c.Auth.OAuth2.RequireNamespaceScope = true
+				c.Auth.Tokens.Enabled = true
+				c.Auth.Tokens.Entries = []StaticTokenEntry{
+					{Name: "bot", TokenSHA256: validSHA256, Namespaces: []string{"prod"}},
+				}
+			},
+		},
+		{
+			name:       "unsupported transport",
+			mutate:     func(c *Config) { c.Server.Transport = "grpc" },
+			wantSubstr: `server.transport "grpc" is not supported`,
+		},
+		{
+			name:       "invalid server port",
+			mutate:     func(c *Config) { c.Server.Port = 70000 },
+			wantSubstr: "server.port must be within [1, 65535]",
+		},
+		{
+			name:       "http_endpoint without leading slash",
+			mutate:     func(c *Config) { c.Server.HTTPEndpoint = "mcp" },
+			wantSubstr: "server.http_endpoint must start with '/'",
+		},
+		{
+			name:       "tls cert without key",
+			mutate:     func(c *Config) { c.Server.TLSCertFile = "/tmp/cert.pem" },
+			wantSubstr: "server.tls_cert_file and server.tls_key_file must both be set",
+		},
+		{
+			name:       "auth enabled with neither oauth2 nor tokens",
+			mutate:     func(c *Config) { c.Auth.Enabled = true },
+			wantSubstr: "auth.enabled is true, but neither auth.oauth2.enabled nor auth.tokens.enabled is enabled",
+		},
+		{
+			name:       "oauth2 enabled without issuer jwks or introspection",
+			mutate:     func(c *Config) { c.Auth.OAuth2.Enabled = true },
+			wantSubstr: "auth.oauth2 requires at least one of auth.oauth2.issuer, auth.oauth2.jwks_url, or auth.oauth2.introspection.enabled",
+		},
+		{
+			name: "oauth2 invalid issuer url",
+			mutate: func(c *Config) {
+				c.Auth.OAuth2.Enabled = true
+				c.Auth.OAuth2.Issuer = "not-a-url"
+			},
+			wantSubstr: "auth.oauth2.issuer",
+		},
+		{
+			name: "oauth2 rejects HS256 algorithm",
+			mutate: func(c *Config) {
+				c.Auth.OAuth2.Enabled = true
+				c.Auth.OAuth2.Issuer = "https://idp.example.com"
+				c.Auth.OAuth2.AllowedAlgorithms = []string{"HS256"}
+			},
+			wantSubstr: `unsupported algorithm "HS256"`,
+		},
+		{
+			name: "oauth2 rejects alg none",
+			mutate: func(c *Config) {
+				c.Auth.OAuth2.Enabled = true
+				c.Auth.OAuth2.Issuer = "https://idp.example.com"
+				c.Auth.OAuth2.AllowedAlgorithms = []string{"none"}
+			},
+			wantSubstr: `unsupported algorithm "none"`,
+		},
+		{
+			name: "oauth2 require_namespace_scope without claim or prefix",
+			mutate: func(c *Config) {
+				c.Auth.OAuth2.Enabled = true
+				c.Auth.OAuth2.Issuer = "https://idp.example.com"
+				c.Auth.OAuth2.RequireNamespaceScope = true
+			},
+			wantSubstr: "auth.oauth2.require_namespace_scope requires auth.oauth2.namespace_claim or auth.oauth2.namespace_scope_prefix",
+		},
+		{
+			name: "oauth2 introspection enabled without endpoint",
+			mutate: func(c *Config) {
+				c.Auth.OAuth2.Enabled = true
+				c.Auth.OAuth2.Introspection.Enabled = true
+			},
+			wantSubstr: "auth.oauth2.introspection.endpoint is required",
+		},
+		{
+			name: "static tokens enabled without env_var or entries",
+			mutate: func(c *Config) {
+				c.Auth.Tokens.Enabled = true
+				c.Auth.Tokens.EnvVar = ""
+			},
+			wantSubstr: "auth.tokens.enabled requires auth.tokens.env_var or at least one entry",
+		},
+		{
+			name: "static token entry with neither env nor sha256",
+			mutate: func(c *Config) {
+				c.Auth.Tokens.Enabled = true
+				c.Auth.Tokens.Entries = []StaticTokenEntry{{Name: "empty"}}
+			},
+			wantSubstr: "auth.tokens.entries[0] must set either token_env or token_sha256",
+		},
+		{
+			name: "static token entry with both env and sha256",
+			mutate: func(c *Config) {
+				c.Auth.Tokens.Enabled = true
+				c.Auth.Tokens.Entries = []StaticTokenEntry{{Name: "both", TokenEnv: "TOK", TokenSHA256: validSHA256}}
+			},
+			wantSubstr: "auth.tokens.entries[0] must not set both token_env and token_sha256",
+		},
+		{
+			name: "static token entry with malformed sha256",
+			mutate: func(c *Config) {
+				c.Auth.Tokens.Enabled = true
+				c.Auth.Tokens.Entries = []StaticTokenEntry{{Name: "bad", TokenSHA256: "not-hex"}}
+			},
+			wantSubstr: "auth.tokens.entries[0].token_sha256 must be a 64-character hex-encoded SHA-256 digest",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := mutate(t, tc.mutate).Validate()
+			if tc.wantSubstr == "" {
+				if err != nil {
+					t.Fatalf("expected valid, got: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("expected error containing %q, got: %v", tc.wantSubstr, err)
+			}
+		})
+	}
+}
+
+func TestLoadRemoteAndAuthYAML(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := `
+server:
+  transport: http
+  host: 0.0.0.0
+  port: 9900
+  http_endpoint: /v1/mcp
+  stateless: true
+  allowed_origins:
+    - https://app.example.com
+
+auth:
+  enabled: true
+  oauth2:
+    enabled: true
+    resource_url: https://cortex.example.com/v1/mcp
+    issuer: https://idp.example.com
+    required_scopes:
+      - cortex:read
+    namespace_claim: cortex_namespaces
+    namespace_scope_prefix: "cortex:ns:"
+    jwks_cache_ttl: 10m
+    clock_skew: 15s
+    introspection:
+      enabled: true
+      endpoint: https://idp.example.com/oauth2/introspect
+      cache_ttl: 30s
+  tokens:
+    enabled: true
+    env_var: CUSTOM_CORTEX_TOKEN
+    entries:
+      - name: ci-runner
+        token_env: CI_CORTEX_TOKEN
+        namespaces:
+          - ci
+          - staging
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Server.Transport != "http" || cfg.Server.Host != "0.0.0.0" || cfg.Server.Port != 9900 || cfg.Server.HTTPEndpoint != "/v1/mcp" || !cfg.Server.Stateless {
+		t.Errorf("unexpected server config: %+v", cfg.Server)
+	}
+	if !cfg.Auth.OAuth2.Enabled || cfg.Auth.OAuth2.Issuer != "https://idp.example.com" || cfg.Auth.OAuth2.JWKSCacheTTL != 10*time.Minute {
+		t.Errorf("unexpected oauth2 config: %+v", cfg.Auth.OAuth2)
+	}
+	if !cfg.Auth.OAuth2.Introspection.Enabled || cfg.Auth.OAuth2.Introspection.CacheTTL != 30*time.Second {
+		t.Errorf("unexpected introspection config: %+v", cfg.Auth.OAuth2.Introspection)
+	}
+	if !cfg.Auth.Tokens.Enabled || cfg.Auth.Tokens.EnvVar != "CUSTOM_CORTEX_TOKEN" || len(cfg.Auth.Tokens.Entries) != 1 {
+		t.Errorf("unexpected tokens config: %+v", cfg.Auth.Tokens)
+	}
+}

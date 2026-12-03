@@ -21,6 +21,7 @@ type Config struct {
 	Voice         VoiceConfig         `mapstructure:"voice"`
 	Namespace     NamespaceConfig     `mapstructure:"namespace"`
 	Server        ServerConfig        `mapstructure:"server"`
+	Auth          AuthConfig          `mapstructure:"auth"`
 }
 
 // StorageConfig configures the storage backend.
@@ -120,7 +121,14 @@ type NamespaceConfig struct {
 
 // ServerConfig configures the server.
 type ServerConfig struct {
-	Host              string        `mapstructure:"host"`
+	Transport         string        `mapstructure:"transport"`       // "stdio", "http", "streamable-http", "sse"
+	Host              string        `mapstructure:"host"`            // Bind host for HTTP/SSE (default "127.0.0.1")
+	Port              int           `mapstructure:"port"`            // Listen port for HTTP/SSE (default 9810)
+	HTTPEndpoint      string        `mapstructure:"http_endpoint"`   // Streamable HTTP path (default "/mcp")
+	Stateless         bool          `mapstructure:"stateless"`       // Streamable HTTP stateless mode
+	TLSCertFile       string        `mapstructure:"tls_cert_file"`   // Optional TLS certificate file
+	TLSKeyFile        string        `mapstructure:"tls_key_file"`    // Optional TLS private key file
+	AllowedOrigins    []string      `mapstructure:"allowed_origins"` // Allowed Origin headers for remote HTTP/SSE
 	LogLevel          string        `mapstructure:"log_level"`
 	MetricsEnabled    bool          `mapstructure:"metrics_enabled"`
 	MetricsHost       string        `mapstructure:"metrics_host"`
@@ -128,6 +136,61 @@ type ServerConfig struct {
 	StructuredLogging bool          `mapstructure:"structured_logging"`
 	RequestIDHeader   string        `mapstructure:"request_id_header"`
 	ShutdownTimeout   time.Duration `mapstructure:"shutdown_timeout"`
+}
+
+// AuthConfig configures authentication and authorization for remote HTTP/SSE transports.
+type AuthConfig struct {
+	// Enabled turns on authentication for HTTP/SSE transports. Auth is also
+	// active whenever OAuth2 or Tokens is enabled, or when CORTEX_AUTH_TOKEN is set.
+	Enabled bool                  `mapstructure:"enabled"`
+	OAuth2  OAuth2Config          `mapstructure:"oauth2"`
+	Tokens  StaticTokenAuthConfig `mapstructure:"tokens"`
+}
+
+// OAuth2Config configures Cortex as an MCP OAuth 2.1 Resource Server (RFC 9728 + JWT/JWKS/Introspection).
+type OAuth2Config struct {
+	Enabled               bool                `mapstructure:"enabled"`
+	ResourceURL           string              `mapstructure:"resource_url"`
+	Issuer                string              `mapstructure:"issuer"`
+	AuthorizationServers  []string            `mapstructure:"authorization_servers"`
+	JWKSURL               string              `mapstructure:"jwks_url"`
+	Audience              string              `mapstructure:"audience"`
+	RequiredScopes        []string            `mapstructure:"required_scopes"`
+	ScopesSupported       []string            `mapstructure:"scopes_supported"`
+	AllowedAlgorithms     []string            `mapstructure:"allowed_algorithms"`
+	NamespaceClaim        string              `mapstructure:"namespace_claim"`
+	NamespaceScopePrefix  string              `mapstructure:"namespace_scope_prefix"`
+	RequireNamespaceScope bool                `mapstructure:"require_namespace_scope"`
+	JWKSCacheTTL          time.Duration       `mapstructure:"jwks_cache_ttl"`
+	ClockSkew             time.Duration       `mapstructure:"clock_skew"`
+	HTTPTimeout           time.Duration       `mapstructure:"http_timeout"`
+	Introspection         IntrospectionConfig `mapstructure:"introspection"`
+}
+
+// IntrospectionConfig configures RFC 7662 OAuth 2.0 Token Introspection for opaque tokens.
+type IntrospectionConfig struct {
+	Enabled         bool          `mapstructure:"enabled"`
+	Endpoint        string        `mapstructure:"endpoint"`
+	ClientIDEnv     string        `mapstructure:"client_id_env"`
+	ClientSecretEnv string        `mapstructure:"client_secret_env"`
+	CacheTTL        time.Duration `mapstructure:"cache_ttl"`
+}
+
+// StaticTokenAuthConfig configures static Bearer token / API key authentication.
+// Raw secrets are loaded from environment variables (never plaintext in config.yaml)
+// or verified against SHA-256 hex digests.
+type StaticTokenAuthConfig struct {
+	Enabled bool               `mapstructure:"enabled"`
+	EnvVar  string             `mapstructure:"env_var"`
+	Entries []StaticTokenEntry `mapstructure:"entries"`
+}
+
+// StaticTokenEntry defines a named static bearer token with optional namespace scoping.
+type StaticTokenEntry struct {
+	Name        string   `mapstructure:"name"`
+	TokenEnv    string   `mapstructure:"token_env"`
+	TokenSHA256 string   `mapstructure:"token_sha256"`
+	Namespaces  []string `mapstructure:"namespaces"`
 }
 
 // DefaultConfig returns a Config with default values.
@@ -199,7 +262,12 @@ func DefaultConfig() *Config {
 			AllowedNamespaces: []string{}, // Empty = allow all
 		},
 		Server: ServerConfig{
+			Transport:         "stdio",
 			Host:              "127.0.0.1",
+			Port:              9810,
+			HTTPEndpoint:      "/mcp",
+			Stateless:         false,
+			AllowedOrigins:    []string{},
 			LogLevel:          "info",
 			MetricsEnabled:    true,
 			MetricsHost:       "127.0.0.1",
@@ -207,6 +275,24 @@ func DefaultConfig() *Config {
 			StructuredLogging: true,
 			RequestIDHeader:   "X-PetalFlow-Request-ID",
 			ShutdownTimeout:   30 * time.Second,
+		},
+		Auth: AuthConfig{
+			Enabled: false,
+			OAuth2: OAuth2Config{
+				Enabled:      false,
+				JWKSCacheTTL: 5 * time.Minute,
+				ClockSkew:    30 * time.Second,
+				HTTPTimeout:  10 * time.Second,
+				Introspection: IntrospectionConfig{
+					Enabled:         false,
+					ClientIDEnv:     "CORTEX_OAUTH_CLIENT_ID",
+					ClientSecretEnv: "CORTEX_OAUTH_CLIENT_SECRET",
+				},
+			},
+			Tokens: StaticTokenAuthConfig{
+				Enabled: false,
+				EnvVar:  "CORTEX_AUTH_TOKEN",
+			},
 		},
 	}
 }
@@ -307,7 +393,14 @@ func setViperDefaults(v *viper.Viper, cfg *Config) {
 	v.SetDefault("voice.transcript_storage_enabled", cfg.Voice.TranscriptStorageEnabled)
 	v.SetDefault("voice.transcript_retention_days", cfg.Voice.TranscriptRetentionDays)
 	v.SetDefault("namespace.allowed_namespaces", cfg.Namespace.AllowedNamespaces)
+	v.SetDefault("server.transport", cfg.Server.Transport)
 	v.SetDefault("server.host", cfg.Server.Host)
+	v.SetDefault("server.port", cfg.Server.Port)
+	v.SetDefault("server.http_endpoint", cfg.Server.HTTPEndpoint)
+	v.SetDefault("server.stateless", cfg.Server.Stateless)
+	v.SetDefault("server.tls_cert_file", cfg.Server.TLSCertFile)
+	v.SetDefault("server.tls_key_file", cfg.Server.TLSKeyFile)
+	v.SetDefault("server.allowed_origins", cfg.Server.AllowedOrigins)
 	v.SetDefault("server.log_level", cfg.Server.LogLevel)
 	v.SetDefault("server.metrics_enabled", cfg.Server.MetricsEnabled)
 	v.SetDefault("server.metrics_host", cfg.Server.MetricsHost)
@@ -315,4 +408,15 @@ func setViperDefaults(v *viper.Viper, cfg *Config) {
 	v.SetDefault("server.structured_logging", cfg.Server.StructuredLogging)
 	v.SetDefault("server.request_id_header", cfg.Server.RequestIDHeader)
 	v.SetDefault("server.shutdown_timeout", cfg.Server.ShutdownTimeout)
+	v.SetDefault("auth.enabled", cfg.Auth.Enabled)
+	v.SetDefault("auth.oauth2.enabled", cfg.Auth.OAuth2.Enabled)
+	v.SetDefault("auth.oauth2.jwks_cache_ttl", cfg.Auth.OAuth2.JWKSCacheTTL)
+	v.SetDefault("auth.oauth2.clock_skew", cfg.Auth.OAuth2.ClockSkew)
+	v.SetDefault("auth.oauth2.http_timeout", cfg.Auth.OAuth2.HTTPTimeout)
+	v.SetDefault("auth.oauth2.introspection.enabled", cfg.Auth.OAuth2.Introspection.Enabled)
+	v.SetDefault("auth.oauth2.introspection.client_id_env", cfg.Auth.OAuth2.Introspection.ClientIDEnv)
+	v.SetDefault("auth.oauth2.introspection.client_secret_env", cfg.Auth.OAuth2.Introspection.ClientSecretEnv)
+	v.SetDefault("auth.oauth2.introspection.cache_ttl", cfg.Auth.OAuth2.Introspection.CacheTTL)
+	v.SetDefault("auth.tokens.enabled", cfg.Auth.Tokens.Enabled)
+	v.SetDefault("auth.tokens.env_var", cfg.Auth.Tokens.EnvVar)
 }

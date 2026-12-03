@@ -53,9 +53,11 @@ Alternatively, you can email security concerns to the maintainers directly.
 
 ### Network Security
 
-- The MCP server (stdio mode) does not expose network ports
-- SSE transport mode binds to localhost by default
-- Use a reverse proxy with TLS for production SSE deployments
+- The MCP server (`stdio` mode) does not expose network ports
+- Remote transports (`http` / Streamable HTTP and `sse`) bind to `127.0.0.1` by default and reject non-loopback browser `Origin` headers unless explicitly allowlisted via `server.allowed_origins` (DNS rebinding defense)
+- Enable authentication (`auth.oauth2` and/or static Bearer tokens via `CORTEX_AUTH_TOKEN` / `auth.tokens`) whenever exposing remote transports beyond localhost
+- Raw Bearer tokens and OAuth client secrets are read from environment variables (or stored as SHA-256 hex digests) rather than plaintext in `config.yaml`
+- Use native TLS (`--tls-cert` / `--tls-key`) or a TLS-terminating reverse proxy for production remote deployments
 - Metrics endpoint (`:9811`) should not be exposed publicly without authentication
 
 ### Embedding Service

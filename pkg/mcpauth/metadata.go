@@ -1,12 +1,10 @@
-package auth
+package mcpauth
 
 import (
 	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
-
-	"github.com/petal-labs/cortex/v2/internal/config"
 )
 
 // ProtectedResourceMetadataPath is the RFC 9728 well-known prefix.
@@ -23,7 +21,7 @@ type ProtectedResourceMetadata struct {
 
 // BuildProtectedResourceMetadata constructs RFC 9728 metadata for the given request
 // and OAuth2 configuration.
-func BuildProtectedResourceMetadata(cfg *config.OAuth2Config, r *http.Request, endpointPath string) ProtectedResourceMetadata {
+func BuildProtectedResourceMetadata(cfg *OAuth2Config, r *http.Request, endpointPath string) ProtectedResourceMetadata {
 	resource := strings.TrimSpace(cfg.ResourceURL)
 	if resource == "" && r != nil {
 		resource = requestBaseURL(r) + normalizeEndpointPath(endpointPath)
@@ -48,7 +46,7 @@ func BuildProtectedResourceMetadata(cfg *config.OAuth2Config, r *http.Request, e
 }
 
 // MetadataURL computes the RFC 9728 resource_metadata URL advertised in WWW-Authenticate.
-func MetadataURL(cfg *config.OAuth2Config, r *http.Request, endpointPath string) string {
+func MetadataURL(cfg *OAuth2Config, r *http.Request, endpointPath string) string {
 	if cfg != nil && strings.TrimSpace(cfg.ResourceURL) != "" {
 		if u, err := url.Parse(strings.TrimSpace(cfg.ResourceURL)); err == nil && u.Scheme != "" && u.Host != "" {
 			suffix := strings.TrimRight(u.Path, "/")
@@ -65,7 +63,7 @@ func MetadataURL(cfg *config.OAuth2Config, r *http.Request, endpointPath string)
 }
 
 // ProtectedResourceMetadataHandler serves RFC 9728 Protected Resource Metadata over HTTP.
-func ProtectedResourceMetadataHandler(cfg *config.OAuth2Config, endpointPath string) http.Handler {
+func ProtectedResourceMetadataHandler(cfg *OAuth2Config, endpointPath string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD, OPTIONS")

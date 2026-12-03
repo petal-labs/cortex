@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/spf13/viper"
+
+	"github.com/petal-labs/cortex/v2/pkg/mcpauth"
 )
 
 // Config holds all configuration for Cortex.
@@ -138,60 +140,15 @@ type ServerConfig struct {
 	ShutdownTimeout   time.Duration `mapstructure:"shutdown_timeout"`
 }
 
-// AuthConfig configures authentication and authorization for remote HTTP/SSE transports.
-type AuthConfig struct {
-	// Enabled turns on authentication for HTTP/SSE transports. Auth is also
-	// active whenever OAuth2 or Tokens is enabled, or when CORTEX_AUTH_TOKEN is set.
-	Enabled bool                  `mapstructure:"enabled"`
-	OAuth2  OAuth2Config          `mapstructure:"oauth2"`
-	Tokens  StaticTokenAuthConfig `mapstructure:"tokens"`
-}
-
-// OAuth2Config configures Cortex as an MCP OAuth 2.1 Resource Server (RFC 9728 + JWT/JWKS/Introspection).
-type OAuth2Config struct {
-	Enabled               bool                `mapstructure:"enabled"`
-	ResourceURL           string              `mapstructure:"resource_url"`
-	Issuer                string              `mapstructure:"issuer"`
-	AuthorizationServers  []string            `mapstructure:"authorization_servers"`
-	JWKSURL               string              `mapstructure:"jwks_url"`
-	Audience              string              `mapstructure:"audience"`
-	RequiredScopes        []string            `mapstructure:"required_scopes"`
-	ScopesSupported       []string            `mapstructure:"scopes_supported"`
-	AllowedAlgorithms     []string            `mapstructure:"allowed_algorithms"`
-	NamespaceClaim        string              `mapstructure:"namespace_claim"`
-	NamespaceScopePrefix  string              `mapstructure:"namespace_scope_prefix"`
-	RequireNamespaceScope bool                `mapstructure:"require_namespace_scope"`
-	JWKSCacheTTL          time.Duration       `mapstructure:"jwks_cache_ttl"`
-	ClockSkew             time.Duration       `mapstructure:"clock_skew"`
-	HTTPTimeout           time.Duration       `mapstructure:"http_timeout"`
-	Introspection         IntrospectionConfig `mapstructure:"introspection"`
-}
-
-// IntrospectionConfig configures RFC 7662 OAuth 2.0 Token Introspection for opaque tokens.
-type IntrospectionConfig struct {
-	Enabled         bool          `mapstructure:"enabled"`
-	Endpoint        string        `mapstructure:"endpoint"`
-	ClientIDEnv     string        `mapstructure:"client_id_env"`
-	ClientSecretEnv string        `mapstructure:"client_secret_env"`
-	CacheTTL        time.Duration `mapstructure:"cache_ttl"`
-}
-
-// StaticTokenAuthConfig configures static Bearer token / API key authentication.
-// Raw secrets are loaded from environment variables (never plaintext in config.yaml)
-// or verified against SHA-256 hex digests.
-type StaticTokenAuthConfig struct {
-	Enabled bool               `mapstructure:"enabled"`
-	EnvVar  string             `mapstructure:"env_var"`
-	Entries []StaticTokenEntry `mapstructure:"entries"`
-}
-
-// StaticTokenEntry defines a named static bearer token with optional namespace scoping.
-type StaticTokenEntry struct {
-	Name        string   `mapstructure:"name"`
-	TokenEnv    string   `mapstructure:"token_env"`
-	TokenSHA256 string   `mapstructure:"token_sha256"`
-	Namespaces  []string `mapstructure:"namespaces"`
-}
+// Auth configuration types are aliased directly from the public pkg/mcpauth
+// package so Cortex and standalone MCP servers share a single schema and validator.
+type (
+	AuthConfig            = mcpauth.Config
+	OAuth2Config          = mcpauth.OAuth2Config
+	IntrospectionConfig   = mcpauth.IntrospectionConfig
+	StaticTokenAuthConfig = mcpauth.StaticTokenConfig
+	StaticTokenEntry      = mcpauth.StaticTokenEntry
+)
 
 // DefaultConfig returns a Config with default values.
 func DefaultConfig() *Config {
@@ -278,6 +235,7 @@ func DefaultConfig() *Config {
 		},
 		Auth: AuthConfig{
 			Enabled: false,
+			Realm:   "cortex",
 			OAuth2: OAuth2Config{
 				Enabled:      false,
 				JWKSCacheTTL: 5 * time.Minute,
@@ -409,6 +367,7 @@ func setViperDefaults(v *viper.Viper, cfg *Config) {
 	v.SetDefault("server.request_id_header", cfg.Server.RequestIDHeader)
 	v.SetDefault("server.shutdown_timeout", cfg.Server.ShutdownTimeout)
 	v.SetDefault("auth.enabled", cfg.Auth.Enabled)
+	v.SetDefault("auth.realm", cfg.Auth.Realm)
 	v.SetDefault("auth.oauth2.enabled", cfg.Auth.OAuth2.Enabled)
 	v.SetDefault("auth.oauth2.jwks_cache_ttl", cfg.Auth.OAuth2.JWKSCacheTTL)
 	v.SetDefault("auth.oauth2.clock_skew", cfg.Auth.OAuth2.ClockSkew)

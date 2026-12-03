@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -16,7 +14,6 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 	"go.uber.org/zap"
 
-	"github.com/petal-labs/cortex/v2/internal/auth"
 	ctxengine "github.com/petal-labs/cortex/v2/internal/context"
 	"github.com/petal-labs/cortex/v2/internal/conversation"
 	"github.com/petal-labs/cortex/v2/internal/embedding"
@@ -25,6 +22,7 @@ import (
 	"github.com/petal-labs/cortex/v2/internal/observability"
 	"github.com/petal-labs/cortex/v2/internal/server/dto"
 	"github.com/petal-labs/cortex/v2/internal/storage"
+	"github.com/petal-labs/cortex/v2/pkg/mcpauth"
 	"github.com/petal-labs/cortex/v2/pkg/types"
 )
 
@@ -149,113 +147,11 @@ func (s *Server) SSEServer() *server.SSEServer {
 // IsLoopbackHost reports whether host names a loopback address (localhost,
 // 127.0.0.0/8, or ::1).
 func IsLoopbackHost(host string) bool {
-	h := strings.TrimSpace(host)
-	h = strings.TrimPrefix(h, "[")
-	h = strings.TrimSuffix(h, "]")
-	if h == "" {
-		return false
-	}
-	if strings.EqualFold(h, "localhost") {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
-}
-
-func isLoopbackAddr(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return IsLoopbackHost(addr)
-	}
-	return IsLoopbackHost(host)
-}
-
-func extractHostOnly(hostPort string) string {
-	h := strings.TrimSpace(hostPort)
-	if h == "" {
-		return ""
-	}
-	if host, _, err := net.SplitHostPort(h); err == nil {
-		return host
-	}
-	// No port present; strip IPv6 brackets if any.
-	return strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
+	return mcpauth.IsLoopbackHost(host)
 }
 
 func sseSecurityMiddleware(boundAddr string, next http.Handler) http.Handler {
-	loopbackBound := isLoopbackAddr(boundAddr)
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Mitigate DNS rebinding when bound to a loopback interface.
-		if loopbackBound {
-			reqHost := extractHostOnly(r.Host)
-			if !IsLoopbackHost(reqHost) {
-				http.Error(w, "forbidden: invalid Host header", http.StatusForbidden)
-				return
-			}
-		}
-
-		// Reject untrusted cross-origin browser requests.
-		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		if origin != "" {
-			u, err := url.Parse(origin)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !IsLoopbackHost(u.Hostname()) {
-				http.Error(w, "forbidden: untrusted Origin header", http.StatusForbidden)
-				return
-			}
-		}
-
-		gw := &corsGuardResponseWriter{
-			ResponseWriter: w,
-			allowedOrigin:  origin,
-		}
-		next.ServeHTTP(gw, r)
-	})
-}
-
-// corsGuardResponseWriter prevents downstream handlers (such as mcp-go's
-// SSEServer) from emitting wildcard Access-Control-Allow-Origin: * headers
-// while preserving http.Flusher for SSE streaming.
-type corsGuardResponseWriter struct {
-	http.ResponseWriter
-	allowedOrigin string
-	wroteHeader   bool
-}
-
-func (w *corsGuardResponseWriter) sanitizeCORS() {
-	if w.wroteHeader {
-		return
-	}
-	w.wroteHeader = true
-	if w.allowedOrigin != "" {
-		w.Header().Set("Access-Control-Allow-Origin", w.allowedOrigin)
-		w.Header().Add("Vary", "Origin")
-	} else {
-		w.Header().Del("Access-Control-Allow-Origin")
-	}
-}
-
-func (w *corsGuardResponseWriter) WriteHeader(code int) {
-	w.sanitizeCORS()
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *corsGuardResponseWriter) Write(p []byte) (int, error) {
-	w.sanitizeCORS()
-	return w.ResponseWriter.Write(p)
-}
-
-func (w *corsGuardResponseWriter) Flush() {
-	w.sanitizeCORS()
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-func (w *corsGuardResponseWriter) Unwrap() http.ResponseWriter {
-	return w.ResponseWriter
+	return mcpauth.OriginCORSMiddleware(boundAddr, nil)(next)
 }
 
 // checkNamespace validates that the namespace is non-empty, allowed by server
@@ -270,7 +166,7 @@ func (s *Server) checkNamespace(ctx context.Context, namespace string) error {
 			return fmt.Errorf("namespace %q not allowed (allowed: %s)", ns, strings.Join(s.allowedNamespaceList, ", "))
 		}
 	}
-	if p, ok := auth.PrincipalFromContext(ctx); ok && p.NamespaceScoped {
+	if p, ok := mcpauth.PrincipalFromContext(ctx); ok && p.NamespaceScoped {
 		if !p.AllowsNamespace(ns) {
 			return fmt.Errorf("namespace %q not allowed for caller", ns)
 		}

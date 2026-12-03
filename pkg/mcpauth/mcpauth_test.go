@@ -1,4 +1,4 @@
-package auth
+package mcpauth
 
 import (
 	"context"
@@ -21,10 +21,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/petal-labs/cortex/v2/internal/config"
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
+	"github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 )
 
-// --- Test JWT / JWK helpers ---
+// --- Test JWT / JWK / HTTP helpers ---
 
 type testKeySet struct {
 	rsaKey *rsa.PrivateKey
@@ -169,8 +172,6 @@ func signTestJWT(t *testing.T, header map[string]any, claims map[string]any, sig
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
-// handlerHTTPClient routes HTTP requests directly to an http.Handler in-process
-// without binding a TCP port, making tests fast and compatible with restricted sandboxes.
 func handlerHTTPClient(h http.Handler) *http.Client {
 	return &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -187,17 +188,40 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
+// --- Config Validation Tests ---
+
+func TestConfigValidate(t *testing.T) {
+	cfg := DefaultConfig()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("DefaultConfig should be valid: %v", err)
+	}
+
+	bad := DefaultConfig()
+	bad.Enabled = true
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "enabled is true") {
+		t.Errorf("expected enabled-without-mechanism error, got %v", err)
+	}
+
+	badAlg := DefaultConfig()
+	badAlg.OAuth2.Enabled = true
+	badAlg.OAuth2.Issuer = "https://idp.example.com"
+	badAlg.OAuth2.AllowedAlgorithms = []string{"HS256"}
+	if err := badAlg.Validate(); err == nil || !strings.Contains(err.Error(), "HS256") {
+		t.Errorf("expected HS256 rejection, got %v", err)
+	}
+}
+
 // --- Static Bearer Token Tests ---
 
 func TestStaticTokenAuthenticator_EnvAndEntries(t *testing.T) {
-	t.Setenv("CORTEX_AUTH_TOKEN", "root-secret-token")
+	t.Setenv("MCP_AUTH_TOKEN", "root-secret-token")
 	t.Setenv("TEAM_A_TOKEN", "team-a-secret")
 
 	hashedSecret := "hashed-team-b-secret"
-	cfg := &config.StaticTokenAuthConfig{
+	cfg := &StaticTokenConfig{
 		Enabled: true,
-		EnvVar:  "CORTEX_AUTH_TOKEN",
-		Entries: []config.StaticTokenEntry{
+		EnvVar:  "MCP_AUTH_TOKEN",
+		Entries: []StaticTokenEntry{
 			{
 				Name:       "team-a-bot",
 				TokenEnv:   "TEAM_A_TOKEN",
@@ -216,7 +240,6 @@ func TestStaticTokenAuthenticator_EnvAndEntries(t *testing.T) {
 		t.Fatalf("NewStaticTokenAuthenticator failed: %v", err)
 	}
 
-	// Root env token: valid, unscoped
 	p, err := auth.Authenticate(context.Background(), "root-secret-token")
 	if err != nil {
 		t.Fatalf("expected root token to authenticate: %v", err)
@@ -225,7 +248,6 @@ func TestStaticTokenAuthenticator_EnvAndEntries(t *testing.T) {
 		t.Errorf("unexpected root principal: %+v", p)
 	}
 
-	// Team A token: scoped to team-a and shared
 	p, err = auth.Authenticate(context.Background(), "team-a-secret")
 	if err != nil {
 		t.Fatalf("expected team-a token to authenticate: %v", err)
@@ -237,7 +259,6 @@ func TestStaticTokenAuthenticator_EnvAndEntries(t *testing.T) {
 		t.Errorf("unexpected namespace permissions for team-a: %+v", p.AllowedNamespaces)
 	}
 
-	// Team B hashed token: scoped to team-b
 	p, err = auth.Authenticate(context.Background(), hashedSecret)
 	if err != nil {
 		t.Fatalf("expected hashed token to authenticate: %v", err)
@@ -246,40 +267,48 @@ func TestStaticTokenAuthenticator_EnvAndEntries(t *testing.T) {
 		t.Errorf("unexpected team-b principal: %+v", p)
 	}
 
-	// Wrong token rejected
 	if _, err := auth.Authenticate(context.Background(), "wrong-token"); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("expected ErrInvalidToken for wrong token, got %v", err)
 	}
 }
 
 func TestStaticTokenAuthenticator_MissingEnvFailsFast(t *testing.T) {
-	t.Setenv("CORTEX_AUTH_TOKEN", "")
-	_, err := NewStaticTokenAuthenticator(&config.StaticTokenAuthConfig{
+	t.Setenv("MCP_AUTH_TOKEN", "")
+	_, err := NewStaticTokenAuthenticator(&StaticTokenConfig{
 		Enabled: true,
-		EnvVar:  "CORTEX_AUTH_TOKEN",
+		EnvVar:  "MCP_AUTH_TOKEN",
 	}, false)
-	if err == nil || !strings.Contains(err.Error(), "CORTEX_AUTH_TOKEN") {
-		t.Fatalf("expected error naming CORTEX_AUTH_TOKEN, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "MCP_AUTH_TOKEN") {
+		t.Fatalf("expected error naming MCP_AUTH_TOKEN, got %v", err)
 	}
 }
 
-func TestNewFromConfig_ImplicitEnvToken(t *testing.T) {
-	t.Setenv("CORTEX_AUTH_TOKEN", "implicit-secret")
+func TestNew_ImplicitEnvTokenAndCustomRealm(t *testing.T) {
+	t.Setenv("MCP_AUTH_TOKEN", "implicit-secret")
 
-	cfg := config.DefaultConfig()
-	authenticator, enabled, err := NewFromConfig(&cfg.Auth)
+	cfg := DefaultConfig()
+	cfg.Realm = "standalone-mcp"
+	authenticator, enabled, err := New(&cfg)
 	if err != nil {
-		t.Fatalf("NewFromConfig failed: %v", err)
+		t.Fatalf("New failed: %v", err)
 	}
 	if !enabled || authenticator == nil || !authenticator.StaticTokensEnabled() {
-		t.Fatalf("expected implicit CORTEX_AUTH_TOKEN to enable static token auth")
+		t.Fatalf("expected implicit MCP_AUTH_TOKEN to enable static token auth")
+	}
+	if authenticator.Realm() != "standalone-mcp" {
+		t.Errorf("Realm = %q, want standalone-mcp", authenticator.Realm())
 	}
 
-	if _, err := authenticator.Authenticate(context.Background(), "implicit-secret"); err != nil {
-		t.Fatalf("expected implicit token to succeed: %v", err)
+	protected := Middleware(authenticator, "/mcp")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rec := httptest.NewRecorder()
+	protected.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
 	}
-	if _, err := authenticator.Authenticate(context.Background(), "wrong"); err == nil {
-		t.Fatalf("expected wrong token to fail")
+	if !strings.Contains(rec.Header().Get("WWW-Authenticate"), `realm="standalone-mcp"`) {
+		t.Errorf("expected custom realm in WWW-Authenticate: %q", rec.Header().Get("WWW-Authenticate"))
 	}
 }
 
@@ -300,14 +329,14 @@ func TestOAuth2Authenticator_AlgorithmsAndClaims(t *testing.T) {
 		})
 	})
 
-	cfg := &config.OAuth2Config{
+	cfg := &OAuth2Config{
 		Enabled:              true,
 		Issuer:               "https://auth.example.com",
-		ResourceURL:          "https://cortex.example.com/mcp",
+		ResourceURL:          "https://server.example.com/mcp",
 		JWKSURL:              "https://auth.example.com/jwks.json",
-		RequiredScopes:       []string{"cortex:read"},
-		NamespaceClaim:       "cortex_namespaces",
-		NamespaceScopePrefix: "cortex:ns:",
+		RequiredScopes:       []string{"mcp:read"},
+		NamespaceClaim:       "namespaces",
+		NamespaceScopePrefix: "ns:",
 		ClockSkew:            30 * time.Second,
 	}
 
@@ -320,13 +349,13 @@ func TestOAuth2Authenticator_AlgorithmsAndClaims(t *testing.T) {
 	now := time.Now()
 	baseClaims := func() map[string]any {
 		return map[string]any{
-			"iss":               "https://auth.example.com",
-			"sub":               "user-123",
-			"aud":               "https://cortex.example.com/mcp",
-			"exp":               now.Add(5 * time.Minute).Unix(),
-			"nbf":               now.Add(-1 * time.Minute).Unix(),
-			"scope":             "cortex:read cortex:ns:from-scope",
-			"cortex_namespaces": []string{"from-claim"},
+			"iss":        "https://auth.example.com",
+			"sub":        "user-123",
+			"aud":        "https://server.example.com/mcp",
+			"exp":        now.Add(5 * time.Minute).Unix(),
+			"nbf":        now.Add(-1 * time.Minute).Unix(),
+			"scope":      "mcp:read ns:from-scope",
+			"namespaces": []string{"from-claim"},
 		}
 	}
 
@@ -361,7 +390,7 @@ func TestOAuth2Authenticator_AlgorithmsAndClaims(t *testing.T) {
 
 	t.Run("array audience accepted", func(t *testing.T) {
 		c := baseClaims()
-		c["aud"] = []string{"https://other.example.com", "https://cortex.example.com/mcp"}
+		c["aud"] = []string{"https://other.example.com", "https://server.example.com/mcp"}
 		tok := signTestJWT(t, map[string]any{"alg": "ES256", "kid": "ec-256"}, c, keys.ec256)
 		if _, err := oauth.Authenticate(context.Background(), tok); err != nil {
 			t.Fatalf("expected array aud to pass: %v", err)
@@ -459,7 +488,7 @@ func TestOAuth2Authenticator_OIDCDiscoveryAndKeyRotation(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": klist})
 	})
 
-	oauth, err := NewOAuth2Authenticator(&config.OAuth2Config{
+	oauth, err := NewOAuth2Authenticator(&OAuth2Config{
 		Enabled: true,
 		Issuer:  issuerURL,
 	})
@@ -474,13 +503,11 @@ func TestOAuth2Authenticator_OIDCDiscoveryAndKeyRotation(t *testing.T) {
 		"exp": time.Now().Add(5 * time.Minute).Unix(),
 	}
 
-	// Authenticate with k1 (triggers OIDC discovery + JWKS fetch)
 	tok1 := signTestJWT(t, map[string]any{"alg": "ES256", "kid": "k1"}, claims, keys1.ec256)
 	if _, err := oauth.Authenticate(context.Background(), tok1); err != nil {
 		t.Fatalf("k1 auth failed: %v", err)
 	}
 
-	// Rotate key on IdP and present token signed by k2 (triggers refresh on unknown kid)
 	rotated.Store(true)
 	tok2 := signTestJWT(t, map[string]any{"alg": "ES256", "kid": "k2"}, claims, keys2.ec256)
 	p, err := oauth.Authenticate(context.Background(), tok2)
@@ -493,37 +520,36 @@ func TestOAuth2Authenticator_OIDCDiscoveryAndKeyRotation(t *testing.T) {
 }
 
 func TestOAuth2Authenticator_Introspection(t *testing.T) {
-	t.Setenv("TEST_INTROSPECT_ID", "cortex-rs")
+	t.Setenv("TEST_INTROSPECT_ID", "mcp-rs")
 	t.Setenv("TEST_INTROSPECT_SECRET", "rs-secret")
 
 	var hits atomic.Int32
 	introspectHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		user, pass, ok := r.BasicAuth()
-		if !ok || user != "cortex-rs" || pass != "rs-secret" {
+		if !ok || user != "mcp-rs" || pass != "rs-secret" {
 			http.Error(w, "unauthorized client", http.StatusUnauthorized)
 			return
 		}
 		_ = r.ParseForm()
-		tok := r.FormValue("token")
-		if tok == "opaque-valid-token" {
+		if r.FormValue("token") == "opaque-valid-token" {
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"active":            true,
-				"sub":               "service-worker",
-				"scope":             "cortex:read cortex:write",
-				"exp":               time.Now().Add(5 * time.Minute).Unix(),
-				"cortex_namespaces": []string{"prod"},
+				"active":     true,
+				"sub":        "service-worker",
+				"scope":      "mcp:read mcp:write",
+				"exp":        time.Now().Add(5 * time.Minute).Unix(),
+				"namespaces": []string{"prod"},
 			})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"active": false})
 	})
 
-	oauth, err := NewOAuth2Authenticator(&config.OAuth2Config{
+	oauth, err := NewOAuth2Authenticator(&OAuth2Config{
 		Enabled:        true,
-		RequiredScopes: []string{"cortex:read"},
-		NamespaceClaim: "cortex_namespaces",
-		Introspection: config.IntrospectionConfig{
+		RequiredScopes: []string{"mcp:read"},
+		NamespaceClaim: "namespaces",
+		Introspection: IntrospectionConfig{
 			Enabled:         true,
 			Endpoint:        "https://idp.example.com/introspect",
 			ClientIDEnv:     "TEST_INTROSPECT_ID",
@@ -544,7 +570,6 @@ func TestOAuth2Authenticator_Introspection(t *testing.T) {
 		t.Errorf("unexpected principal: %+v", p)
 	}
 
-	// Second call hits cache
 	if _, err := oauth.Authenticate(context.Background(), "opaque-valid-token"); err != nil {
 		t.Fatalf("cached opaque token failed: %v", err)
 	}
@@ -552,15 +577,59 @@ func TestOAuth2Authenticator_Introspection(t *testing.T) {
 		t.Errorf("expected 1 introspection call due to caching, got %d", hits.Load())
 	}
 
-	// Inactive token rejected
 	if _, err := oauth.Authenticate(context.Background(), "opaque-revoked"); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("expected ErrInvalidToken for inactive token, got %v", err)
 	}
 }
 
-// --- RFC 9728 Metadata & HTTP Middleware Tests ---
+// --- HTTP Guard, CORS/Origin, and Standalone RemoteServer Tests ---
 
-func TestMiddlewareAndProtectedResourceMetadata(t *testing.T) {
+func TestOriginCORSMiddleware_DNSRebindingAndCORSGuard(t *testing.T) {
+	downstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Simulate downstream library setting wildcard CORS
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	handler := OriginCORSMiddleware("127.0.0.1:9810", nil)(downstream)
+
+	t.Run("blocks non-loopback Host header when bound to loopback", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "http://evil.example:9810/mcp", nil)
+		req.Host = "evil.example:9810"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", rec.Code)
+		}
+	})
+
+	t.Run("strips wildcard CORS when no Origin sent", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9810/mcp", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Errorf("expected wildcard ACAO stripped, got %q", got)
+		}
+	})
+
+	t.Run("reflects loopback Origin instead of wildcard", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9810/mcp", nil)
+		req.Header.Set("Origin", "http://localhost:3000")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+			t.Errorf("ACAO = %q, want http://localhost:3000", got)
+		}
+	})
+}
+
+func TestStandaloneRemoteServer_WithOAuth2AndStaticToken(t *testing.T) {
 	keys := newTestKeySet(t)
 	jwksHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -568,117 +637,105 @@ func TestMiddlewareAndProtectedResourceMetadata(t *testing.T) {
 		})
 	})
 
-	t.Setenv("CORTEX_AUTH_TOKEN", "static-backup-key")
+	// Create a completely standalone mark3labs/mcp-go server (no Cortex engines).
+	mcpSrv := mcpserver.NewMCPServer("standalone-demo", "1.0.0", mcpserver.WithToolCapabilities(false))
+	mcpSrv.AddTool(
+		mcp.NewTool("whoami", mcp.WithDescription("Return authenticated caller subject")),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			p, ok := PrincipalFromContext(ctx)
+			if !ok {
+				return mcp.NewToolResultError("unauthenticated"), nil
+			}
+			return mcp.NewToolResultText(p.AuthMethod + ":" + p.Subject), nil
+		},
+	)
 
-	authCfg := &config.AuthConfig{
+	t.Setenv("DEMO_MCP_TOKEN", "demo-static-secret")
+	authCfg := DefaultConfig()
+	authCfg.Enabled = true
+	authCfg.OAuth2 = OAuth2Config{
+		Enabled:        true,
+		ResourceURL:    "https://demo.example.com/mcp",
+		Issuer:         "https://idp.example.com",
+		JWKSURL:        "https://idp.example.com/jwks.json",
+		RequiredScopes: []string{"demo:call"},
+	}
+	authCfg.Tokens = StaticTokenConfig{
 		Enabled: true,
-		OAuth2: config.OAuth2Config{
-			Enabled:        true,
-			ResourceURL:    "https://cortex.example.com/mcp",
-			Issuer:         "https://idp.example.com",
-			JWKSURL:        "https://idp.example.com/jwks.json",
-			RequiredScopes: []string{"cortex:use"},
-		},
-		Tokens: config.StaticTokenAuthConfig{
-			Enabled: true,
-			EnvVar:  "CORTEX_AUTH_TOKEN",
-		},
+		EnvVar:  "DEMO_MCP_TOKEN",
 	}
 
-	composite, enabled, err := NewFromConfig(authCfg)
+	authenticator, enabled, err := New(&authCfg)
 	if err != nil || !enabled {
-		t.Fatalf("NewFromConfig failed: enabled=%v err=%v", enabled, err)
+		t.Fatalf("New failed: enabled=%v err=%v", enabled, err)
 	}
-	composite.SetHTTPClient(handlerHTTPClient(jwksHandler))
+	authenticator.SetHTTPClient(handlerHTTPClient(jwksHandler))
 
-	// Test RFC 9728 Metadata Handler
-	metaReq := httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource/mcp", nil)
+	remote, err := NewRemoteServer(mcpSrv, &RemoteConfig{
+		Transport:       "http",
+		Addr:            "0.0.0.0:0",
+		EndpointPath:    "/mcp",
+		Stateless:       true,
+		AllowedOrigins:  []string{"https://ui.example.com"},
+		RequestIDHeader: "X-Request-ID",
+		Authenticator:   authenticator,
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteServer failed: %v", err)
+	}
+
+	// RFC 9728 metadata served unauthenticated
 	metaRec := httptest.NewRecorder()
-	ProtectedResourceMetadataHandler(composite.OAuth2Config(), "/mcp").ServeHTTP(metaRec, metaReq)
-
+	remote.Handler().ServeHTTP(metaRec, httptest.NewRequest(http.MethodGet, "https://demo.example.com/.well-known/oauth-protected-resource/mcp", nil))
 	if metaRec.Code != http.StatusOK {
 		t.Fatalf("metadata status = %d, want 200", metaRec.Code)
 	}
-	var meta ProtectedResourceMetadata
-	if err := json.Unmarshal(metaRec.Body.Bytes(), &meta); err != nil {
-		t.Fatalf("decode metadata: %v", err)
-	}
-	if meta.Resource != "https://cortex.example.com/mcp" {
-		t.Errorf("metadata.resource = %q", meta.Resource)
-	}
-	if len(meta.AuthorizationServers) != 1 || meta.AuthorizationServers[0] != "https://idp.example.com" {
-		t.Errorf("metadata.authorization_servers = %v", meta.AuthorizationServers)
-	}
-	if len(meta.ScopesSupported) != 1 || meta.ScopesSupported[0] != "cortex:use" {
-		t.Errorf("metadata.scopes_supported = %v", meta.ScopesSupported)
-	}
 
-	// Wrap test handler with Middleware
-	var gotPrincipal *Principal
-	protected := Middleware(composite, "/mcp")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPrincipal, _ = PrincipalFromContext(r.Context())
-		w.WriteHeader(http.StatusOK)
-	}))
-
-	// 1. Missing Authorization header -> 401 with resource_metadata
-	rec := httptest.NewRecorder()
-	protected.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("missing token status = %d, want 401", rec.Code)
-	}
-	wwwAuth := rec.Header().Get("WWW-Authenticate")
-	if !strings.Contains(wwwAuth, `resource_metadata="https://cortex.example.com/.well-known/oauth-protected-resource/mcp"`) {
-		t.Errorf("unexpected WWW-Authenticate header: %q", wwwAuth)
-	}
-
-	// 2. Valid JWT missing required scope -> 403 insufficient_scope
-	lowScopeJWT := signTestJWT(t, map[string]any{"alg": "ES256", "kid": "ec-1"}, map[string]any{
+	// Call tool via OAuth2 JWT
+	jwtTok := signTestJWT(t, map[string]any{"alg": "ES256", "kid": "ec-1"}, map[string]any{
 		"iss":   "https://idp.example.com",
-		"aud":   "https://cortex.example.com/mcp",
-		"sub":   "user-low",
+		"aud":   "https://demo.example.com/mcp",
+		"sub":   "user-oauth",
 		"exp":   time.Now().Add(5 * time.Minute).Unix(),
-		"scope": "profile",
+		"scope": "demo:call",
 	}, keys.ec256)
-	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	req.Header.Set("Authorization", "Bearer "+lowScopeJWT)
-	rec = httptest.NewRecorder()
-	protected.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("low scope status = %d, want 403", rec.Code)
-	}
-	if !strings.Contains(rec.Header().Get("WWW-Authenticate"), `error="insufficient_scope"`) {
-		t.Errorf("expected insufficient_scope in WWW-Authenticate: %q", rec.Header().Get("WWW-Authenticate"))
+
+	callWhoami := func(token string) string {
+		t.Helper()
+		ctx := context.Background()
+		c, err := client.NewStreamableHttpClient(
+			"https://demo.example.com/mcp",
+			transport.WithHTTPBasicClient(handlerHTTPClient(remote.Handler())),
+			transport.WithHTTPHeaders(map[string]string{"Authorization": "Bearer " + token}),
+		)
+		if err != nil {
+			t.Fatalf("NewStreamableHttpClient: %v", err)
+		}
+		defer c.Close()
+		if err := c.Start(ctx); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		initReq := mcp.InitializeRequest{}
+		initReq.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+		initReq.Params.ClientInfo = mcp.Implementation{Name: "test", Version: "1.0.0"}
+		if _, err := c.Initialize(ctx, initReq); err != nil {
+			t.Fatalf("Initialize: %v", err)
+		}
+		res, err := c.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Name: "whoami"}})
+		if err != nil || res.IsError || len(res.Content) == 0 {
+			t.Fatalf("whoami failed: err=%v res=%+v", err, res)
+		}
+		tc, ok := res.Content[0].(mcp.TextContent)
+		if !ok {
+			t.Fatalf("unexpected content type %T", res.Content[0])
+		}
+		return tc.Text
 	}
 
-	// 3. Valid JWT with required scope -> 200
-	goodJWT := signTestJWT(t, map[string]any{"alg": "ES256", "kid": "ec-1"}, map[string]any{
-		"iss":   "https://idp.example.com",
-		"aud":   "https://cortex.example.com/mcp",
-		"sub":   "user-ok",
-		"exp":   time.Now().Add(5 * time.Minute).Unix(),
-		"scope": "cortex:use",
-	}, keys.ec256)
-	req = httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	req.Header.Set("Authorization", "Bearer "+goodJWT)
-	rec = httptest.NewRecorder()
-	protected.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("valid JWT status = %d, want 200", rec.Code)
+	if got := callWhoami(jwtTok); got != "oauth2:user-oauth" {
+		t.Errorf("whoami(jwt) = %q, want oauth2:user-oauth", got)
 	}
-	if gotPrincipal == nil || gotPrincipal.Subject != "user-ok" {
-		t.Errorf("expected principal user-ok, got %+v", gotPrincipal)
-	}
-
-	// 4. Static Bearer token also works on the same composite server -> 200
-	gotPrincipal = nil
-	req = httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	req.Header.Set("Authorization", "Bearer static-backup-key")
-	rec = httptest.NewRecorder()
-	protected.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("static token status = %d, want 200", rec.Code)
-	}
-	if gotPrincipal == nil || gotPrincipal.AuthMethod != "static_token" {
-		t.Errorf("expected static_token principal, got %+v", gotPrincipal)
+	if got := callWhoami("demo-static-secret"); got != "static_token:env:DEMO_MCP_TOKEN" {
+		t.Errorf("whoami(static) = %q, want static_token:env:DEMO_MCP_TOKEN", got)
 	}
 }

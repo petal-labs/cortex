@@ -12,7 +12,6 @@ import (
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 
-	"github.com/petal-labs/cortex/v2/internal/auth"
 	"github.com/petal-labs/cortex/v2/internal/config"
 	ctxengine "github.com/petal-labs/cortex/v2/internal/context"
 	"github.com/petal-labs/cortex/v2/internal/conversation"
@@ -24,6 +23,7 @@ import (
 	"github.com/petal-labs/cortex/v2/internal/server"
 	"github.com/petal-labs/cortex/v2/internal/storage"
 	"github.com/petal-labs/cortex/v2/internal/summarization"
+	"github.com/petal-labs/cortex/v2/pkg/mcpauth"
 )
 
 var (
@@ -150,10 +150,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 
 	// Build remote HTTP authenticator early so misconfigured auth fails fast before storage/workers start.
-	var authenticator *auth.CompositeAuthenticator
+	var authenticator *mcpauth.CompositeAuthenticator
 	var authEnabled bool
 	if effectiveTransport == "http" || effectiveTransport == "sse" {
-		authenticator, authEnabled, err = auth.NewFromConfig(&cfg.Auth)
+		authenticator, authEnabled, err = mcpauth.New(&cfg.Auth)
 		if err != nil {
 			return fmt.Errorf("failed to initialize authentication: %w", err)
 		}
@@ -344,7 +344,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 					fmt.Printf("  MCP endpoint: %s://%s%s\n", scheme, hostPort, remoteSrv.EndpointPath())
 					fmt.Printf("  Authentication: %s\n", authSummary)
 					if authenticator != nil && authenticator.OAuth2Enabled() {
-						fmt.Printf("  OAuth metadata: %s://%s%s\n", scheme, hostPort, auth.ProtectedResourceMetadataPath)
+						fmt.Printf("  OAuth metadata: %s://%s%s\n", scheme, hostPort, mcpauth.ProtectedResourceMetadataPath)
 					}
 					if cfg.Server.MetricsEnabled && metricsServer != nil {
 						fmt.Printf("  Metrics endpoint: http://%s/metrics\n", metricsServer.Addr())
@@ -421,7 +421,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	return fmt.Errorf("only MCP mode is currently supported")
 }
 
-func describeAuthMode(a *auth.CompositeAuthenticator, enabled bool) string {
+func describeAuthMode(a *mcpauth.CompositeAuthenticator, enabled bool) string {
 	if !enabled || a == nil {
 		return "disabled"
 	}

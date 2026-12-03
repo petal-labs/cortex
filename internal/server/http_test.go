@@ -18,8 +18,8 @@ import (
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/petal-labs/cortex/v2/internal/auth"
 	"github.com/petal-labs/cortex/v2/internal/config"
+	"github.com/petal-labs/cortex/v2/pkg/mcpauth"
 )
 
 type handlerRoundTripper struct {
@@ -86,7 +86,7 @@ func TestStreamableHTTP_StaticBearerTokenAndNamespaceScoping(t *testing.T) {
 	t.Setenv("TEAM_A_TOKEN", "secret-team-a")
 	srv := testServer(t, "")
 
-	authenticator, enabled, err := auth.NewFromConfig(&config.AuthConfig{
+	authenticator, enabled, err := mcpauth.New(&config.AuthConfig{
 		Enabled: true,
 		Tokens: config.StaticTokenAuthConfig{
 			Enabled: true,
@@ -217,7 +217,7 @@ func TestStreamableHTTP_OAuth2JWTAndMetadata(t *testing.T) {
 		})
 	})
 
-	authenticator, enabled, err := auth.NewFromConfig(&config.AuthConfig{
+	authenticator, enabled, err := mcpauth.New(&config.AuthConfig{
 		Enabled: true,
 		OAuth2: config.OAuth2Config{
 			Enabled:        true,
@@ -261,7 +261,7 @@ func TestStreamableHTTP_OAuth2JWTAndMetadata(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s status = %d, want 200", metaPath, rec.Code)
 		}
-		var meta auth.ProtectedResourceMetadata
+		var meta mcpauth.ProtectedResourceMetadata
 		if err := json.Unmarshal(rec.Body.Bytes(), &meta); err != nil {
 			t.Fatalf("decode metadata from %s: %v", metaPath, err)
 		}
@@ -344,7 +344,8 @@ func TestStreamableHTTP_OAuth2JWTAndMetadata(t *testing.T) {
 
 func TestRemoteServer_OriginAndCORSProtection(t *testing.T) {
 	t.Setenv("CORTEX_AUTH_TOKEN", "tok-cors")
-	authenticator, _, err := auth.NewFromConfig(&config.AuthConfig{})
+	authCfg := config.DefaultConfig().Auth
+	authenticator, _, err := mcpauth.New(&authCfg)
 	if err != nil {
 		t.Fatalf("NewFromConfig: %v", err)
 	}
@@ -405,7 +406,8 @@ func TestRemoteServer_OriginAndCORSProtection(t *testing.T) {
 
 func TestRemoteServer_SSEAuthProtection(t *testing.T) {
 	t.Setenv("CORTEX_AUTH_TOKEN", "sse-secret")
-	authenticator, _, err := auth.NewFromConfig(&config.AuthConfig{})
+	authCfg := config.DefaultConfig().Auth
+	authenticator, _, err := mcpauth.New(&authCfg)
 	if err != nil {
 		t.Fatalf("NewFromConfig: %v", err)
 	}

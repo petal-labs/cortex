@@ -1,4 +1,4 @@
-package auth
+package mcpauth
 
 import (
 	"context"
@@ -8,28 +8,27 @@ import (
 	"net/http"
 	"os"
 	"strings"
-
-	"github.com/petal-labs/cortex/v2/internal/config"
 )
 
 // CompositeAuthenticator combines static Bearer token verification and OAuth 2.1 verification.
 type CompositeAuthenticator struct {
+	realm        string
 	staticTokens *StaticTokenAuthenticator
 	oauth2       *OAuth2Authenticator
-	oauth2Cfg    *config.OAuth2Config
+	oauth2Cfg    *OAuth2Config
 }
 
-// NewFromConfig builds an authenticator from Cortex's AuthConfig.
-// Returns (nil, false, nil) when authentication is disabled and no implicit
-// CORTEX_AUTH_TOKEN environment variable is set.
-func NewFromConfig(cfg *config.AuthConfig) (*CompositeAuthenticator, bool, error) {
+// New builds an authenticator from cfg.
+// Returns (nil, false, nil) when authentication is disabled and the configured
+// static token environment variable (default MCP_AUTH_TOKEN) is unset.
+func New(cfg *Config) (*CompositeAuthenticator, bool, error) {
 	if cfg == nil {
-		cfg = &config.AuthConfig{}
+		cfg = &Config{}
 	}
 
 	envVar := strings.TrimSpace(cfg.Tokens.EnvVar)
 	if envVar == "" {
-		envVar = "CORTEX_AUTH_TOKEN"
+		envVar = DefaultTokenEnvVar
 	}
 	hasImplicitEnvToken := os.Getenv(envVar) != ""
 
@@ -41,7 +40,7 @@ func NewFromConfig(cfg *config.AuthConfig) (*CompositeAuthenticator, bool, error
 	var (
 		staticAuth *StaticTokenAuthenticator
 		oauthAuth  *OAuth2Authenticator
-		oauthCfg   *config.OAuth2Config
+		oauthCfg   *OAuth2Config
 		err        error
 	)
 
@@ -70,7 +69,13 @@ func NewFromConfig(cfg *config.AuthConfig) (*CompositeAuthenticator, bool, error
 		return nil, false, fmt.Errorf("authentication is enabled, but no authentication mechanism (oauth2 or static tokens) is configured")
 	}
 
+	realm := strings.TrimSpace(cfg.Realm)
+	if realm == "" {
+		realm = DefaultRealm
+	}
+
 	return &CompositeAuthenticator{
+		realm:        realm,
 		staticTokens: staticAuth,
 		oauth2:       oauthAuth,
 		oauth2Cfg:    oauthCfg,
@@ -88,11 +93,19 @@ func (c *CompositeAuthenticator) StaticTokensEnabled() bool {
 }
 
 // OAuth2Config returns the active OAuth2 configuration, or nil if OAuth2 is disabled.
-func (c *CompositeAuthenticator) OAuth2Config() *config.OAuth2Config {
+func (c *CompositeAuthenticator) OAuth2Config() *OAuth2Config {
 	if c == nil {
 		return nil
 	}
 	return c.oauth2Cfg
+}
+
+// Realm returns the WWW-Authenticate realm used for non-OAuth2 Bearer challenges.
+func (c *CompositeAuthenticator) Realm() string {
+	if c == nil || c.realm == "" {
+		return DefaultRealm
+	}
+	return c.realm
 }
 
 // SetHTTPClient overrides the HTTP client used by the underlying OAuth2 authenticator (if enabled).
@@ -120,6 +133,16 @@ func (c *CompositeAuthenticator) Authenticate(ctx context.Context, token string)
 	}
 
 	return nil, ErrInvalidToken
+}
+
+// PropagateHTTPContext copies the authenticated Principal from an HTTP request
+// context into an MCP handler context (for use with mark3labs/mcp-go
+// WithHTTPContextFunc and WithSSEContextFunc).
+func PropagateHTTPContext(ctx context.Context, r *http.Request) context.Context {
+	if p, ok := PrincipalFromContext(r.Context()); ok {
+		ctx = WithPrincipal(ctx, p)
+	}
+	return ctx
 }
 
 // Middleware wraps an HTTP handler with Bearer token authentication and RFC 6750 / RFC 9728
@@ -189,7 +212,11 @@ func writeAuthError(
 			requiredScopes = authenticator.OAuth2Config().RequiredScopes
 		}
 	} else {
-		params = append(params, `realm="cortex"`)
+		realm := DefaultRealm
+		if authenticator != nil {
+			realm = authenticator.Realm()
+		}
+		params = append(params, fmt.Sprintf(`realm="%s"`, escapeQuotedString(realm)))
 	}
 
 	if oauthErr != "" {

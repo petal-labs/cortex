@@ -835,22 +835,60 @@ See [examples/go-client/main.go](./examples/go-client/main.go) for a complete ru
 
 For real-time voice agents backed by Iris v2 (`github.com/petal-labs/iris/v2 v2.0.0`), `client.Voice()` provides opt-in committed transcript persistence, session/turn correlation metadata, namespace-scoped history retrieval for Iris context injection, and retention/deletion controls. See [docs/voice-memory.md](./docs/voice-memory.md) and [examples/voice-agent/main.go](./examples/voice-agent/main.go) (`go run -tags sqlite_fts5 ./examples/voice-agent`).
 
+## Reusable MCP Auth & HTTP Transport (`pkg/mcpauth`)
+
+Standalone Go MCP servers can reuse Cortex's OAuth 2.1 Resource Server (RFC 9728 metadata, JWKS/OIDC discovery, optional RFC 7662 introspection), static Bearer token authentication, Host/Origin DNS-rebinding & CORS defense, and remote Streamable HTTP / SSE wrapper directly via [`github.com/petal-labs/cortex/v2/pkg/mcpauth`](./pkg/mcpauth/) with zero `internal/` dependencies:
+
+```go
+authCfg := mcpauth.DefaultConfig()
+authCfg.OAuth2 = mcpauth.OAuth2Config{
+    Enabled:        true,
+    ResourceURL:    "https://my-mcp.example.com/mcp",
+    Issuer:         "https://idp.example.com",
+    RequiredScopes: []string{"mcp:use"},
+}
+if err := authCfg.Validate(); err != nil {
+    return err
+}
+
+authenticator, _, err := mcpauth.New(&authCfg)
+if err != nil {
+    return err
+}
+
+remote, err := mcpauth.NewRemoteServer(myMCPServer, &mcpauth.RemoteConfig{
+    Transport:      "http",
+    Addr:           "0.0.0.0:8080",
+    EndpointPath:   "/mcp",
+    AllowedOrigins: []string{"https://app.example.com"},
+    Authenticator:  authenticator,
+})
+if err != nil {
+    return err
+}
+defer remote.Shutdown(ctx)
+return remote.Start()
+```
+
+Inside MCP tool handlers, inspect the authenticated caller with `principal, ok := mcpauth.PrincipalFromContext(ctx)`. For custom HTTP routers, compose `mcpauth.OriginCORSMiddleware`, `mcpauth.RequestIDMiddleware`, `mcpauth.Middleware`, `mcpauth.MountProtectedResourceMetadata`, and `mcpauth.PropagateHTTPContext` directly.
+
 ## Versioning
 
 Cortex follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-Five surfaces are covered by that guarantee:
+Six surfaces are covered by that guarantee:
 
 | Surface | Contract |
 |---------|----------|
 | MCP tool arguments and responses | `schema_version` identifies the response contract; a breaking shape change bumps it and the major version |
 | CLI commands and flags | Flag names and argument forms are stable within a major version; renaming or removing one requires a major bump |
 | `pkg/cortex` | Exported Go SDK client, options, and sub-client APIs are stable within a major version |
+| `pkg/mcpauth` | Exported MCP OAuth 2.1, static Bearer token, Host/Origin/CORS guard, and remote HTTP/SSE server APIs are stable within a major version |
 | `pkg/types` | Exported types are stable within a major version |
 | Storage schema | Versioned migrations apply forward automatically; no manual DDL |
 
 The `internal/` packages are explicitly not covered — they may change in any
-release. Use the MCP interface, `pkg/cortex`, or `pkg/types` for anything you
-need to hold stable.
+release. Use the MCP interface, `pkg/cortex`, `pkg/mcpauth`, or `pkg/types` for
+anything you need to hold stable.
 
 The CLI guarantee takes effect from 1.1.0. Coverage of the other surfaces began
 at 1.0.0 (and `pkg/cortex` upon its introduction), and 1.1.0 itself renamed

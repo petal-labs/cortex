@@ -131,7 +131,7 @@ func (s *Server) handleVoiceTranscriptAppend(ctx context.Context, req mcp.CallTo
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -256,7 +256,7 @@ func (s *Server) handleVoiceHistory(ctx context.Context, req mcp.CallToolRequest
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -305,7 +305,7 @@ func (s *Server) handleVoiceSessionDelete(ctx context.Context, req mcp.CallToolR
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if err := s.checkNamespace(namespace); err != nil {
+	if err := s.checkNamespace(ctx, namespace); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 

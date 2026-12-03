@@ -99,7 +99,13 @@ from source without ldflags reports `cortex version dev`.
 # Start with stdio transport (default)
 cortex serve
 
-# Start with SSE transport for web clients
+# Start with Streamable HTTP transport for remote MCP clients (/mcp)
+cortex serve --transport http --port 9810
+
+# Expose remotely with static Bearer token authentication
+CORTEX_AUTH_TOKEN=your-secret cortex serve --transport http --host 0.0.0.0 --port 9810
+
+# Start with legacy SSE transport
 cortex serve --transport sse --port 9810
 
 # Restrict to a specific namespace
@@ -309,6 +315,86 @@ indefinitely:
 Setting any of the provider timeouts to `0` disables it (unbounded). A timeout
 is only applied when the caller supplied no deadline of its own.
 
+### Remote Execution & Authentication
+
+Cortex supports three MCP transports:
+
+| Transport | Flag | Endpoint(s) | Use case |
+|-----------|------|-------------|----------|
+| `stdio` (default) | `--transport stdio` | stdin/stdout | Local process-based MCP clients (Claude Desktop, IDEs) |
+| `http` (`streamable-http`) | `--transport http` | `/mcp` (configurable via `--endpoint`) | Modern MCP Streamable HTTP for remote & web clients |
+| `sse` | `--transport sse` | `/sse`, `/message` | Legacy HTTP+SSE MCP clients |
+
+Remote transports bind to `127.0.0.1:9810` by default. Pass `--host 0.0.0.0` (or set `server.host`) to accept external connections, and enable TLS directly via `--tls-cert` / `--tls-key` or behind a TLS-terminating reverse proxy. Browser `Origin` headers are validated against loopback hosts by default to prevent DNS rebinding; set `server.allowed_origins` for browser-based MCP clients on other origins.
+
+#### Static Bearer Token Auth
+
+Set `CORTEX_AUTH_TOKEN` in the environment to immediately require `Authorization: Bearer <token>` on remote HTTP/SSE requests — no config file changes needed:
+
+```bash
+export CORTEX_AUTH_TOKEN="your-secret-token"
+cortex serve --transport http --host 0.0.0.0 --port 9810
+```
+
+For multiple callers or per-token namespace isolation, define `auth.tokens.entries` in `~/.cortex/config.yaml` using environment variables (`token_env`) or SHA-256 hex digests (`token_sha256`) so raw secrets never live in `config.yaml`:
+
+```yaml
+auth:
+  enabled: true
+  tokens:
+    enabled: true
+    env_var: CORTEX_AUTH_TOKEN  # optional root token
+    entries:
+      - name: research-agent
+        token_env: RESEARCH_AGENT_TOKEN
+        namespaces: ["research", "shared"]
+      - name: ci-bot
+        token_sha256: "<64-char-hex-sha256>"
+        namespaces: ["ci"]
+```
+
+#### OAuth 2.1 Resource Server (MCP Authorization)
+
+Cortex implements the MCP OAuth 2.1 Resource Server specification:
+
+- Serves [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) Protected Resource Metadata at `/.well-known/oauth-protected-resource` (and `/.well-known/oauth-protected-resource/mcp`) and advertises `resource_metadata` in `WWW-Authenticate` headers on `401`/`403` responses.
+- Verifies asymmetric JWTs (`RS256/384/512`, `PS256/384/512`, `ES256/384/512`, `EdDSA`) using JWKS with automatic OIDC / RFC 8414 discovery and key-rotation refresh.
+- Optionally validates opaque access tokens via RFC 7662 token introspection.
+- Enforces optional per-caller namespace isolation from JWT claims (`namespace_claim`) and/or scope prefixes (`namespace_scope_prefix`), intersected with server-level namespace restrictions.
+- Can be combined with static Bearer tokens on the same server (for example, OAuth2 for interactive users plus static service tokens for CI).
+
+```yaml
+server:
+  transport: http
+  host: 0.0.0.0
+  port: 9810
+  http_endpoint: /mcp
+  allowed_origins:
+    - https://app.example.com
+
+auth:
+  enabled: true
+  oauth2:
+    enabled: true
+    resource_url: https://cortex.example.com/mcp
+    issuer: https://idp.example.com
+    # jwks_url: https://idp.example.com/.well-known/jwks.json  # optional; auto-discovered from issuer
+    # audience: https://cortex.example.com/mcp                 # optional; defaults to resource_url
+    required_scopes:
+      - cortex:use
+    namespace_claim: cortex_namespaces   # optional string or []string claim
+    namespace_scope_prefix: "cortex:ns:" # optional scope prefix (e.g., cortex:ns:acme)
+    require_namespace_scope: false       # true rejects tokens with no namespace scope/claim
+    jwks_cache_ttl: 5m
+    clock_skew: 30s
+    introspection:
+      enabled: false
+      endpoint: https://idp.example.com/oauth2/introspect
+      client_id_env: CORTEX_OAUTH_CLIENT_ID
+      client_secret_env: CORTEX_OAUTH_CLIENT_SECRET
+      cache_ttl: 30s
+```
+
 ### PostgreSQL Setup
 
 For production deployments:
@@ -479,7 +565,7 @@ internals never leak to MCP clients.
 │                    MCP Clients                          │
 │           (AI Agents, IDEs, Tools)                      │
 └─────────────────────┬───────────────────────────────────┘
-                      │ MCP (stdio/SSE)
+                      │ MCP (stdio/HTTP/SSE)
                       ▼
 ┌─────────────────────────────────────────────────────────┐
 │                     Cortex                              │
@@ -512,8 +598,13 @@ internals never leak to MCP clients.
 
 ```bash
 cortex serve [flags]
-  --transport string   Transport mode: stdio or sse (default "stdio")
-  --port int           Port for SSE transport (default 9810)
+  --transport string   Transport mode: stdio, http (streamable-http), or sse (default "stdio")
+  --host string        Bind host for HTTP/SSE transport (default "127.0.0.1")
+  --port int           Port for HTTP/SSE transport (default 9810)
+  --endpoint string    Endpoint path for Streamable HTTP transport (default "/mcp")
+  --stateless          Run Streamable HTTP transport in stateless mode
+  --tls-cert string    Path to TLS certificate file for HTTPS
+  --tls-key string     Path to TLS private key file for HTTPS
   --namespace string   Restrict to a single namespace
 ```
 

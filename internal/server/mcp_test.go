@@ -150,7 +150,7 @@ func TestNamespaceEnforcement(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := srv.checkNamespace(tt.namespace)
+			err := srv.checkNamespace(context.Background(), tt.namespace)
 			if tt.wantErr && err == nil {
 				t.Error("expected error, got nil")
 			}
@@ -162,13 +162,13 @@ func TestNamespaceEnforcement(t *testing.T) {
 
 	// Server with no namespace restriction still rejects empty/whitespace namespaces
 	openSrv := testServer(t, "")
-	if err := openSrv.checkNamespace("any-namespace"); err != nil {
+	if err := openSrv.checkNamespace(context.Background(), "any-namespace"); err != nil {
 		t.Errorf("open server should allow any non-empty namespace: %v", err)
 	}
-	if err := openSrv.checkNamespace(""); err == nil {
+	if err := openSrv.checkNamespace(context.Background(), ""); err == nil {
 		t.Error("open server must reject empty namespace")
 	}
-	if err := openSrv.checkNamespace("   "); err == nil {
+	if err := openSrv.checkNamespace(context.Background(), "   "); err == nil {
 		t.Error("open server must reject whitespace-only namespace")
 	}
 
@@ -237,10 +237,10 @@ func TestAllowedNamespacesListAndPrecedence(t *testing.T) {
 			AllowedNamespaces: []string{"ns-b", "ns-c"},
 		})
 
-		if err := srv.checkNamespace("ns-a"); err != nil {
+		if err := srv.checkNamespace(context.Background(), "ns-a"); err != nil {
 			t.Errorf("expected ns-a to be allowed when AllowedNamespace is set, got %v", err)
 		}
-		if err := srv.checkNamespace("ns-b"); err == nil {
+		if err := srv.checkNamespace(context.Background(), "ns-b"); err == nil {
 			t.Error("expected ns-b to be rejected when single AllowedNamespace overrides AllowedNamespaces")
 		}
 	})

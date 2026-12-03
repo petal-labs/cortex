@@ -18,6 +18,11 @@ var documentedCommands = []struct {
 	args []string
 }{
 	// README quick start
+	{"serve", nil},
+	{"serve", []string{"--transport", "http", "--port", "9810"}},
+	{"serve", []string{"--transport", "http", "--host", "0.0.0.0", "--port", "9810", "--endpoint", "/mcp", "--stateless"}},
+	{"serve", []string{"--transport", "sse", "--port", "9810"}},
+	{"serve", []string{"--namespace", "my-project"}},
 	{"knowledge ingest", []string{"--collection", "docs", "--title", "README", "--file", "README.md"}},
 	{"knowledge search", []string{"how to install"}},
 	{"conversation history", []string{"--thread-id", "my-thread"}},

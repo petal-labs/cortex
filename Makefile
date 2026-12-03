@@ -26,6 +26,9 @@ install: ## Install the binary to GOBIN
 run: ## Run the MCP server (stdio)
 	go run -tags $(GO_TAGS) ./cmd/cortex serve
 
+run-http: ## Run the MCP server (Streamable HTTP transport)
+	go run -tags $(GO_TAGS) ./cmd/cortex serve --transport http --port 9810
+
 run-sse: ## Run the MCP server (SSE transport)
 	go run -tags $(GO_TAGS) ./cmd/cortex serve --transport sse --port 9810
 
